@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>東京23区 ゲッサー</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;font-family:system-ui,sans-serif;background:#14202b;color:#fff}
+header,footer{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 12px;flex-wrap:wrap}
+main{flex:1;display:flex;min-height:0;gap:4px}#pano{flex:3;min-width:0;min-height:0}#guess{flex:2;min-width:0;min-height:0}
+@media(max-width:700px){main{flex-direction:column}}
+button{font-size:16px;padding:8px 20px;border:0;border-radius:8px;background:#ffb400;color:#000;cursor:pointer}
+button:disabled{opacity:.4}
+#setup{position:fixed;inset:0;background:#14202b;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;z-index:9}
+#setup input{font-size:16px;padding:8px;width:min(460px,90vw)}
+</style></head><body>
+<header><b>東京23区 ゲッサー</b><span id="st"></span></header>
+<main><div id="pano"></div><div id="guess"></div></main>
+<footer><span id="msg">読み込み中…</span><span><button id="back" disabled>出発点に戻る</button> <button id="btn" disabled>回答する</button></span></footer>
+<form id="setup">
+  <b>Google Maps の API キーを貼り付けてください</b>
+  <span>キーがない場合は、このゲームを教えてくれた人に共有URLをもらってください</span>
+  <input id="key" type="password" autocomplete="off" required>
+  <button>始める</button>
+  <span id="err"></span>
+</form>
+<script>
+const ROUNDS=5;
+// 全国地方公共団体コード 13101(千代田区)〜13123(江戸川区)
+const WARDS='千代田 中央 港 新宿 文京 台東 墨田 江東 品川 目黒 大田 世田谷 渋谷 中野 杉並 豊島 北 荒川 板橋 練馬 足立 葛飾 江戸川'.split(' ');
+const BOX={s:35.52,n:35.82,w:139.56,e:139.92};      // 23区を含む矩形
+const CENTER={lat:35.69,lng:139.76};
+const KEY='gmapsKey';
+const $=id=>document.getElementById(id);
+let sv,pano,gm,pinA,pinB,line,i,total,pick,done,ans,startPano,used=[];
+
+function showSetup(msg){$('setup').style.display='flex';$('err').textContent=msg||''}
+$('setup').onsubmit=e=>{e.preventDefault();localStorage.setItem(KEY,$('key').value.trim());history.replaceState(null,'',location.pathname);location.reload()};
+window.gm_authFailure=()=>{localStorage.removeItem(KEY);showSetup('キーが使えませんでした。有効化と請求先の設定を確認してください')};
+
+async function inCity(p){
+  const r=await fetch(`https://mreversegeocoder.gsi.go.jp/reverse-geocoder/LonLatToAddress?lat=${p.lat()}&lon=${p.lng()}`);
+  const j=await r.json();
+  const w=WARDS[Number(j.results?.muniCd)-13101];
+  return w?`${w}区${j.results.lv01Nm}`:null;
+}
+// 矩形内に乱点を打ち、近くに公式ストリートビューがあって23区内なら採用
+async function randomSpot(){
+  for(let t=0;t<200;t++){
+    const location={lat:BOX.s+Math.random()*(BOX.n-BOX.s),lng:BOX.w+Math.random()*(BOX.e-BOX.w)};
+    let data;
+    try{({data}=await sv.getPanorama({location,radius:300,sources:['google','outdoor']}))}catch{continue}
+    const p=data.location.latLng;
+    if(used.some(q=>google.maps.geometry.spherical.computeDistanceBetween(p,q)<500))continue;
+    const town=await inCity(p);
+    if(town===null)continue;
+    used.push(p);
+    return {id:data.location.pano,pos:p,town};
+  }
+  throw new Error('地点が見つかりませんでした');
+}
+async function round(){
+  pick=null;done=false;$('btn').disabled=true;$('back').disabled=true;
+  [pinA,pinB,line].forEach(o=>o.setMap(null));
+  $('st').textContent=`第${i+1}問 / ${ROUNDS}　合計 ${total}点`;
+  $('msg').textContent='出題地点を探しています…';
+  try{ans=await randomSpot()}catch(e){$('msg').textContent=e.message+'（再読み込みしてください）';return}
+  startPano=ans.id;
+  goStart();
+  gm.setCenter(CENTER);gm.setZoom(11);
+  $('back').disabled=false;$('btn').textContent='回答する';
+  $('msg').textContent='ここはどこ？ 地図をクリックしてピンを立ててください';
+}
+function goStart(){pano.setPano(startPano);pano.setPov({heading:Math.random()*360,pitch:0});pano.setZoom(0);pano.setVisible(true)}
+function start(){i=0;total=0;used=[];round()}
+
+function init(){
+  sv=new google.maps.StreetViewService();
+  // 表示は1個を使い回す（読み込み回数を増やさない）
+  pano=new google.maps.StreetViewPanorama($('pano'),{addressControl:false,showRoadLabels:false,fullscreenControl:false,motionTracking:false,motionTrackingControl:false});
+  gm=new google.maps.Map($('guess'),{center:CENTER,zoom:11,streetViewControl:false,mapTypeControl:true,fullscreenControl:false,clickableIcons:false,gestureHandling:'greedy',draggableCursor:'crosshair'});
+  const dot=c=>({path:google.maps.SymbolPath.CIRCLE,scale:8,fillColor:c,fillOpacity:1,strokeColor:'#fff',strokeWeight:2});
+  pinA=new google.maps.Marker({icon:dot('#0066ff')});
+  pinB=new google.maps.Marker({icon:dot('#ff2d55')});
+  line=new google.maps.Polyline({strokeColor:'#333',strokeWeight:2});
+  gm.addListener('click',e=>{
+    if(done||!ans)return;
+    pick=e.latLng;pinA.setPosition(pick);pinA.setMap(gm);$('btn').disabled=false;
+  });
+  $('back').onclick=goStart;
+  $('btn').onclick=()=>{
+    if(i>=ROUNDS)return start();
+    if(done){
+      if(++i<ROUNDS)return round();
+      $('msg').textContent=`終了！ ${total} / ${ROUNDS*5000}点`;$('btn').textContent='もう一度';return;
+    }
+    const d=google.maps.geometry.spherical.computeDistanceBetween(pick,ans.pos);
+    const pt=d<50?5000:Math.round(5000*Math.exp(-(d-50)/1500));
+    total+=pt;done=true;
+    pinB.setPosition(ans.pos);pinB.setMap(gm);
+    line.setPath([pick,ans.pos]);line.setMap(gm);
+    const b=new google.maps.LatLngBounds();b.extend(pick);b.extend(ans.pos);gm.fitBounds(b,60);
+    const dt=d<1000?Math.round(d)+'m':(d/1000).toFixed(1)+'km';
+    $('msg').textContent=`正解: ${ans.town}｜ずれ ${dt}｜+${pt}点`;
+    $('st').textContent=`第${i+1}問 / ${ROUNDS}　合計 ${total}点`;
+    $('btn').textContent=i+1<ROUNDS?'次の問題':'結果を見る';
+  };
+  start();
+}
+
+// 共有URLの #k=キー を優先する（公開ファイルにはキーを書かない）
+const shared=new URLSearchParams(location.hash.slice(1)).get('k');
+if(shared)localStorage.setItem(KEY,shared);
+const saved=shared||localStorage.getItem(KEY);
+if(!saved)showSetup();
+else{
+  const s=document.createElement('script');
+  s.src=`https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(saved)}&v=weekly&libraries=geometry&language=ja&region=JP&callback=init`;
+  s.onerror=()=>showSetup('Google Maps を読み込めませんでした');
+  document.head.appendChild(s);
+}
+</script></body></html>
